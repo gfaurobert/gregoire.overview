@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "gregoire.overview",
+  "name": "Overview",
+  "version": "0.2.1",
+  "author": "Gregor Faurobert (fork of Exposé by Kristoffer Risanger and Bird's Eye by Harel Malka)",
+  "license": "MIT",
+  "description": "Exposé's grid of every window, with omacast's apps and commands as you type, and last-seen previews for windows Hyprland cannot capture.",
+  "icon": "assets/icon.svg",
+  "kinds": [
+    "overlay"
+  ],
+  "keepLoaded": true,
+  "entryPoints": {
+    "overlay": "Overview.qml"
+  }
+}

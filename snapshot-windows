@@ -1,0 +1,85 @@
+#!/bin/bash
+# Keeps a small still of every window while Hyprland can still capture it.
+#
+# Hyprland 0.56 refuses window captures for windows that do not overlap a
+# monitor (ScreenshareManager.cpp), so columns scrolled off-screen and windows
+# on other workspaces never get a live preview. The overview calls this on
+# window events (throttled); it captures only windows on a monitor's active
+# workspace that overlap that monitor, by their foreign-toplevel id (grim -T),
+# which copies the window itself, not whatever covers it on screen.
+#
+# Frames live in $XDG_RUNTIME_DIR (RAM, private to the user, gone at logout).
+#   snapshot-windows         capture visible windows, then print the index
+#   snapshot-windows list    print the index only: "<address>\t<mtime>" lines
+set -uo pipefail
+umask 077
+
+runtime=${XDG_RUNTIME_DIR:-}
+[[ -n $runtime && -d $runtime && -O $runtime ]] || exit 0
+dir="$runtime/gregoire-overview/frames"
+mkdir -p -m 700 -- "$dir" || exit 0
+[[ -d $dir && ! -L $dir && -O $dir ]] || exit 0
+
+print_index() {
+  local f
+  for f in "$dir"/0x*.jpg; do
+    [[ -f $f ]] || continue
+    printf '%s\t%s\n' "$(basename -- "$f" .jpg)" "$(stat -c %Y -- "$f")"
+  done
+}
+
+if [[ ${1:-} == list ]]; then
+  print_index
+  exit 0
+fi
+
+clients=$(timeout 2 hyprctl -j clients 2>/dev/null) || { print_index; exit 0; }
+monitors=$(timeout 2 hyprctl -j monitors 2>/dev/null) || { print_index; exit 0; }
+
+# Forget windows that have closed.
+live=$(jq -r '.[].address' <<<"$clients" 2>/dev/null)
+for f in "$dir"/0x*.jpg "$dir"/0x*.jpg.tmp; do
+  [[ -e $f ]] || continue
+  a=$(basename -- "$f"); a=${a%%.*}
+  grep -qxF -- "$a" <<<"$live" || rm -f -- "$f"
+done
+
+# Never capture while the session is locked.
+if pgrep -x hyprlock >/dev/null 2>&1; then
+  print_index
+  exit 0
+fi
+
+min_age=${GOVERVIEW_MIN_AGE:-3}
+now=$(date +%s)
+
+jq -r --argjson mons "$monitors" '
+    .[] | select(.mapped == true and .hidden != true) as $c
+    | ($mons[] | select(.id == $c.monitor)) as $m
+    | ($m.width / $m.scale) as $mw | ($m.height / $m.scale) as $mh
+    | select($c.workspace.id == $m.activeWorkspace.id or $c.workspace.id == $m.specialWorkspace.id)
+    | select($c.at[0] < $m.x + $mw and $c.at[0] + $c.size[0] > $m.x
+             and $c.at[1] < $m.y + $mh and $c.at[1] + $c.size[1] > $m.y)
+    | [$c.address, ($c.stableId | tostring), ($c.size[0] * $m.scale | floor)] | @tsv
+  ' <<<"$clients" 2>/dev/null | {
+  while IFS=$'\t' read -r addr sid px; do
+    [[ $addr =~ ^0x[0-9a-fA-F]+$ && $sid =~ ^[0-9a-fA-F]+$ && $px =~ ^[0-9]+$ ]] || continue
+    f="$dir/$addr.jpg"
+    if [[ -f $f ]] && (( now - $(stat -c %Y -- "$f") < min_age )); then
+      continue
+    fi
+    # About 640 px wide, never upscaled.
+    scale=$(awk -v w="$px" 'BEGIN { s = (w > 0) ? 640 / w : 0.5; if (s > 1) s = 1; printf "%.3f", s }')
+    (
+      if timeout 1.5 grim -T "$sid" -s "$scale" -t jpeg -q 72 "$f.tmp" 2>/dev/null && [[ -s $f.tmp ]]; then
+        mv -f -- "$f.tmp" "$f"
+      else
+        rm -f -- "$f.tmp"
+      fi
+    ) &
+  done
+  # The captures run in this pipeline's subshell, so wait for them here.
+  wait
+}
+
+print_index
