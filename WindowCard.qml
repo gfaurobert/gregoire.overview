@@ -697,7 +697,7 @@ Ui.BorderSurface {
 
     Behavior on dragScale {
         NumberAnimation {
-            duration: Style.duration(160)
+            duration: card.controller.dur(160)
             easing.type: Easing.OutCubic
         }
     }
@@ -705,7 +705,7 @@ Ui.BorderSurface {
     Behavior on dragX {
         enabled: !card.dragging
         NumberAnimation {
-            duration: Style.duration(220)
+            duration: card.controller.dur(220)
             easing.type: Easing.OutCubic
         }
     }
@@ -713,7 +713,7 @@ Ui.BorderSurface {
     Behavior on dragY {
         enabled: !card.dragging
         NumberAnimation {
-            duration: Style.duration(220)
+            duration: card.controller.dur(220)
             easing.type: Easing.OutCubic
         }
     }

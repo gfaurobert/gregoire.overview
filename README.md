@@ -49,3 +49,11 @@ plus every Exposé setting command (`omarchy-shell goverview backgroundBlur 4`, 
 Double-Super back to Exposé: set `DOUBLE_SUPER_OVERLAY = "expose.window-overview"` in
 `~/.config/hypr/bindings.lua` (or restore `bindings.lua.bak-overview`), then `hyprctl reload`.
 Remove entirely: `omarchy plugin disable gregoire.overview`, delete this folder.
+
+## Speed (0.2.2)
+
+The overview opens without animations and without waiting on the blur setup:
+
+- No open/close/Quick Look/drag animations by default. Set `"animations": true` on this plugin's entry in `shell.json` to bring them back (the Exposé animation style and timings then apply).
+- The grid's window is created once and stays mapped (transparent and click-through) while closed, so opening only builds the cards and shows it.
+- The blur session (`background-blur-session`) runs alongside opening instead of before it.

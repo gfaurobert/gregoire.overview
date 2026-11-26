@@ -71,7 +71,7 @@ Item {
         scale: raised ? 1.05 : 1
         Behavior on scale {
             NumberAnimation {
-                duration: Style.duration(140)
+                duration: strip.controller.dur(140)
                 easing.type: Easing.OutCubic
             }
         }

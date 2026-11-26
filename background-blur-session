@@ -39,7 +39,8 @@ fi
 exec 9<"$lock_dir/."
 flock 9
 
-install_layer_rule
+# gregoire.overview: the layer rule is installed once when the plugin loads and again on
+# every config reload, so it is not re-sent (a ~35 ms hyprctl call) on each opening.
 
 IFS=$'\t' read -r saved_enabled saved_size saved_contrast < <(
   run_hyprctl --batch -j 'getoption decoration:blur:enabled; getoption decoration:blur:size; getoption decoration:blur:contrast' |

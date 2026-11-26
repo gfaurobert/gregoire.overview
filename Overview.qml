@@ -239,8 +239,14 @@ Item {
     readonly property real desktopBackgroundBlur: root.backgroundMode === "desktop" ? root.effectiveBackgroundBlur : 0
     readonly property real effectiveBackgroundDim: root.backgroundDimPreview >= 0 ? root.backgroundDimPreview : root.backgroundDim
     readonly property int effectiveHotCornerDelay: root.hotCornerDelayPreview >= 0 ? Math.round(root.hotCornerDelayPreview) : root.hotCornerDelay
-    readonly property int previewAnimationDuration: Style.duration(root.previewSlowMotion || root.previewNavigationSlowMotion ? 4000 : 190)
-    readonly property int previewFadeDuration: Style.duration(root.previewSlowMotion || root.previewNavigationSlowMotion ? 4000 : 130)
+    // gregoire.overview: no animations unless shell.json sets
+    // "animations": true on this plugin's entry (or Omarchy's own reduce-motion is on).
+    // Every duration in the overview goes through dur(), so this one switch
+    // makes opening, closing, Quick Look, card moves, and drags instant.
+    readonly property bool noMotion: Style.reduceMotion || !(root.pluginEntry && root.pluginEntry.animations === true)
+    function dur(ms) { return root.noMotion ? 0 : Style.duration(ms); }
+    readonly property int previewAnimationDuration: root.dur(root.previewSlowMotion || root.previewNavigationSlowMotion ? 4000 : 190)
+    readonly property int previewFadeDuration: root.dur(root.previewSlowMotion || root.previewNavigationSlowMotion ? 4000 : 130)
     readonly property int previewAnimationEasing: root.previewNavigationSlowMotion ? Easing.InOutCubic : Easing.OutQuart
     property bool backgroundBlurPrimed: false
     property bool backgroundBlurFailed: false
@@ -303,7 +309,17 @@ Item {
         return DisplayModel.backdropScreens(Quickshell.screens, root.effectiveOverviewScreen,
             root.multiMonitorMode, root.surfaceMounted);
     }
+    // gregoire.overview: the grid's window is created ahead of time and stays
+    // mapped (transparent and click-through) while closed, so opening is a state
+    // change, not a new window and first render. These are the screens it is
+    // kept ready on.
+    readonly property var surfaceScreens: {
+        return DisplayModel.mountedScreens(Quickshell.screens, root.effectiveOverviewScreen,
+            root.multiMonitorMode, true);
+    }
     readonly property var overviewKeyboardTargets: {
+        if (!root.surfaceMounted)
+            return [];
         return DisplayModel.keyboardTargets(surfaceInstances.instances);
     }
     // Every listed window, which the selection is one of. Each display's grid
@@ -384,12 +400,10 @@ Item {
         root.clearPreview();
         root.backgroundBlurPrimed = false;
         root.backgroundBlurFailed = false;
-        if (root.desktopBackgroundBlur > 0) {
-            if (!blurRestoreInFlight)
-                backgroundBlurSession.running = true;
-        } else {
+        if (root.desktopBackgroundBlur > 0 && !blurRestoreInFlight)
+            backgroundBlurSession.running = true;
+        if (!blurRestoreInFlight)
             root.prepareOpenSurface();
-        }
     }
 
     function close() {
@@ -531,16 +545,19 @@ Item {
     }
 
     function prepareOpenSurface() {
-        if (!root.openingPending)
+        if (!root.openingPending || root.surfaceMounted)
             return;
-        if (root.desktopBackgroundBlur > 0 && !root.backgroundBlurFailed) {
-            if (!backgroundBlurSession.running) {
-                root.backgroundBlurPrimed = false;
-                backgroundBlurSession.running = true;
-                return;
-            }
-            if (!root.backgroundBlurPrimed)
-                return;
+        // gregoire.overview: the blur session (a few hyprctl calls, ~100 ms)
+        // used to gate mounting the surface. It now runs alongside it: the
+        // blur settings are applied while the first frame is being built.
+        if (root.desktopBackgroundBlur > 0 && !root.backgroundBlurFailed && !backgroundBlurSession.running) {
+            root.backgroundBlurPrimed = false;
+            backgroundBlurSession.running = true;
+        }
+        // Instant mode: the first frame is the final frame, not an opacity-0 one.
+        if (root.noMotion) {
+            root.motionTarget = 1;
+            root.motionProgress = 1;
         }
         if (!root.overviewScreenPinned)
             root.overviewScreenName = root.focusedMonitorName || root.keyboardScreenName;
@@ -562,7 +579,7 @@ Item {
         var distance = Math.abs(next - root.motionProgress);
         // Omarchy's no-animations mode (`omarchy toggle animations`) skips the
         // transition and lands on the final frame.
-        if (distance < 0.001 || Style.reduceMotion) {
+        if (distance < 0.001 || root.noMotion) {
             root.motionProgress = next;
             root.completeMotion();
             return;
@@ -949,6 +966,8 @@ Item {
 
     // The mounted surface that takes the keyboard, or null while unmounted.
     function keyboardSurface() {
+        if (!root.surfaceMounted)
+            return null;
         var surfaces = surfaceInstances.instances;
         for (var index = 0; index < surfaces.length; index++)
             if (surfaces[index] && surfaces[index].acceptsKeyboard)
@@ -1455,6 +1474,8 @@ Item {
 
     // Steps to the nearest card in a direction, across every mounted grid.
     function moveDirectional(dx, dy, slowMotion) {
+        if (!root.surfaceMounted)
+            return;
         var rects = [];
         var tops = [];
         var surfaces = surfaceInstances.instances;
@@ -2625,8 +2646,10 @@ Item {
         // Every backdrop must participate so clicks on other displays arrive.
         WlrLayershell.keyboardFocus: root.opened ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
         HyprlandWindow.opacity: root.motionProgress
+        // gregoire.overview: closed means click-through (see surfaceInstances).
+        mask: root.surfaceMounted ? null : emptyInputRegion
         BackgroundEffect.blurRegion: root.desktopBackgroundBlur > 0 // qmllint disable missing-type
-                && !root.backgroundBlurFailed
+                && !root.backgroundBlurFailed && root.surfaceMounted
             ? backgroundBlurRegion
             : null
         readonly property bool pointerInside: overviewPointer.hovered
@@ -2647,6 +2670,7 @@ Item {
             id: backgroundBlurRegion
             item: surface.contentItem
         }
+        Region { id: emptyInputRegion }
 
         Loader {
             anchors.fill: parent
@@ -2738,10 +2762,13 @@ Item {
 
     Variants {
         id: surfaceInstances
-        model: root.mountedScreens
+        model: root.surfaceScreens
 
         OverviewSurface {
             id: overviewWindow
+            // Kept mapped but invisible and click-through while closed, so
+            // opening is a state change, not a new window.
+            visible: true
             readonly property string screenName: String(modelData.name || "")
             readonly property var monitor: root.monitorForScreen(overviewWindow.screenName)
             // Window positions are in the desktop's logical coordinates.
@@ -2789,6 +2816,8 @@ Item {
             // solely when its membership changes.
             readonly property var cardToplevelsSource: {
                 var revision = root.modelRevision;
+                if (!root.surfaceMounted)
+                    return [];
                 return root.toplevelsOnScreen(String(modelData.name || ""));
             }
             property var cardToplevels: []
