@@ -4,7 +4,7 @@ I was missing GNOME's Super-tap overview: tap Super, see every window from every
 
 This is a fork of Exposé 6.0.1 (MIT, Kristoffer Risanger), itself based on [Bird's Eye](https://github.com/harel/omarchy-birdseye) by Harel Malka. See [LICENSE](LICENSE).
 
-<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/420f0b28-3041-4646-a07d-70c7ddf8971c" />
+![Overview: every window from every workspace, with omacast results as you type](preview.png)
 
 
 ## Features
