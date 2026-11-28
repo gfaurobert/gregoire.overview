@@ -635,7 +635,7 @@ Item {
 
     function finishDismiss() {
         if (root.pendingActivation || root.pendingWorkspace)
-            root.dispatchPendingActivation();
+            root.schedulePendingActivation();
         if (root.desktopAfterDismiss) {
             root.desktopAfterDismiss = false;
             showDesktop.show();
@@ -1197,6 +1197,30 @@ Item {
         onLoaded: root.workspaceBlocks = text()
         onLoadFailed: root.workspaceBlocks = ""
         onFileChanged: Qt.callLater(workspaceBlocksFile.reload)
+    }
+
+    // When the exclusive-keyboard layer lets go, Hyprland first returns
+    // focus to the window that had it before the overview opened. Any
+    // focus request made in that same turn is overwritten, so we wait
+    // one frame after the overlay has dropped the keyboard.
+    function schedulePendingActivation() {
+        if (!(root.pendingActivation || root.pendingWorkspace))
+            return;
+        if (root.opened || root.openingPending)
+            return;
+        pendingActivationTimer.restart();
+    }
+
+    Timer {
+        id: pendingActivationTimer
+        interval: 32
+        onTriggered: {
+            if (root.opened || root.openingPending)
+                return;
+            if (!(root.pendingActivation || root.pendingWorkspace))
+                return;
+            root.dispatchPendingActivation();
+        }
     }
 
     // Runs once a surface has lost the keyboard, or once the surfaces are gone
@@ -1809,8 +1833,14 @@ Item {
         function onFocusedMonitorChanged() { root.handleDisplayStateChanged(); }
         function onFocusedWorkspaceChanged() { root.handleDisplayStateChanged(); }
         function onActiveToplevelChanged() {
-            if (root.opened && root.filteredToplevels.indexOf(Hyprland.activeToplevel) !== -1)
-                root.selectedToplevel = Hyprland.activeToplevel;
+            // While the overview is open it owns the selection (hover and
+            // arrows). Hyprland's active window is still the one that had
+            // focus when we opened, and syncing it here stole the highlight
+            // back from the hovered card.
+            if (root.opened)
+                return;
+            if (root.pendingActivation || root.pendingWorkspace)
+                root.schedulePendingActivation();
         }
         function onRawEvent(event) {
             if (event && event.name === "configreloaded") {
@@ -2698,7 +2728,7 @@ Item {
             Window.onActiveChanged: {
                 if (surface.modelData === root.effectiveOverviewScreen
                         && !Window.active && (root.pendingActivation || root.pendingWorkspace))
-                    root.dispatchPendingActivation();
+                    root.schedulePendingActivation();
             }
         }
 

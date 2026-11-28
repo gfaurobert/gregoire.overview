@@ -55,7 +55,11 @@ Ui.BorderSurface {
     // overview was opened from gets a dot instead of sharing the active border.
     readonly property bool liftSelection: card.controller.selectionStyle === "lift"
     readonly property bool lifted: liftSelection && selected && !previewed
-    readonly property bool outlined: liftSelection ? selected : (hovered || selected || focusedWindow)
+    // One highlight only: the current selection. Hover and arrow keys both
+    // update selectedToplevel, and Enter/click activate that window. The
+    // window the overview was opened from keeps a footer accent (and a dot
+    // in lift style), not a second border.
+    readonly property bool outlined: selected
     readonly property var outlineSpec: !outlined
         ? controller.windowBorders.inactiveSpec
         : (liftSelection ? liftRingSpec : controller.windowBorders.activeSpec)

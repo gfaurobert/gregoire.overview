@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "gregoire.overview",
   "name": "Overview",
-  "version": "0.2.3",
-  "author": "Gregor Faurobert (fork of Exposé by Kristoffer Risanger and Bird's Eye by Harel Malka)",
+  "version": "0.2.4",
+  "author": "Gregor Faurobert (fork of Expos\u00e9 by Kristoffer Risanger and Bird's Eye by Harel Malka)",
   "license": "MIT",
-  "description": "Exposé's grid of every window, with omacast's apps and commands as you type, and last-seen previews for windows Hyprland cannot capture.",
+  "description": "Expos\u00e9's grid of every window, with omacast's apps and commands as you type, and last-seen previews for windows Hyprland cannot capture.",
   "icon": "assets/icon.svg",
   "kinds": [
     "overlay"
