@@ -16,6 +16,7 @@ import "ScreenLayout.js" as ScreenLayout
 import "SettingsSchema.js" as SettingsSchema
 import "HotCorners.js" as HotCorners
 import "AppSearch.js" as AppSearch
+import "LauncherSearch.js" as LauncherSearch
 
 Item {
     id: root
@@ -1161,6 +1162,18 @@ Item {
         root.switchToWorkspace(WorkspaceModel.slotId(root.blockForScreen(screenName), slot), screenName);
     }
 
+    // Slot 1–10 if this key should jump to a workspace, otherwise 0.
+    // Only Alt+1–0 jumps; plain digits always type into the search.
+    function workspaceSlotForEvent(key, scanCode, modifiers) {
+        if (!root.workspaceStrip)
+            return 0;
+        if (!(modifiers & Qt.AltModifier))
+            return 0;
+        if (modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+            return 0;
+        return WorkspaceModel.slotForKey(key, scanCode);
+    }
+
     // Moves a window to a workspace of a display, or to a new one ("new"),
     // without following it. The overview stays open.
     function moveToWorkspace(top, target, screenName) {
@@ -1628,13 +1641,11 @@ Item {
             if (!event.isAutoRepeat)
                 root.requestClose(root.selection);
         }
-        // With the workspace strip, the number row switches workspace until a
-        // filter is typed, so digits can still narrow a filter.
-        else if (root.workspaceStrip && !root.filterText
-                && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
-                && WorkspaceModel.slotForKey(event.key, event.nativeScanCode) > 0) {
+        // Alt+1–0 jumps to a workspace. Plain digits always type into the search,
+        // even when the field is still empty.
+        else if (root.workspaceSlotForEvent(event.key, event.nativeScanCode, event.modifiers) > 0) {
             if (!event.isAutoRepeat)
-                root.switchToSlot(WorkspaceModel.slotForKey(event.key, event.nativeScanCode));
+                root.switchToSlot(root.workspaceSlotForEvent(event.key, event.nativeScanCode, event.modifiers));
         }
         else if (Util.editsFilter(event, root.filterText))
             root.setFilter(Util.editedFilter(event, root.filterText));
@@ -1854,32 +1865,53 @@ Item {
         }
     }
 
-    // ---- gregoire.overview: omacast results inside the overview ----------
-    // Typing filters windows and also asks omacast (over its IPC) for apps
-    // and Omarchy commands. Omarchy's own app library answers instantly while
-    // omacast's ranked answer is on its way. Set "appSource": "omarchy" on
-    // this plugin's entry in shell.json to skip omacast.
-    readonly property string appSource: {
-        var raw = root.pluginEntry ? String(root.pluginEntry.appSource || "") : "";
-        return raw === "omarchy" ? "omarchy" : "omacast";
+    // ---- gregoire.overview: launcher results inside the overview ----------
+    // Typing shows desktop entries at once, then asks the chosen launcher for
+    // ranked apps and Omarchy commands. "auto" (default) uses omacast when it
+    // is loaded, or a running omarchycast daemon, and otherwise stays on
+    // desktop entries. Set appSource to force one source.
+    readonly property string appSource: SettingsSchema.read(root.pluginEntry, "appSource")
+    property var launcherDetect: null
+    property int launcherFailCount: 0
+    property bool launcherUnhealthy: false
+    readonly property string effectiveSource: {
+        var picked = LauncherSearch.pickSource(root.appSource, root.launcherDetect);
+        if (root.launcherUnhealthy && (picked === "omacast" || picked === "omarchycast"))
+            return "omarchy";
+        return picked || "omarchy";
     }
+    readonly property bool launcherReady: !!LauncherSearch.pickSource(root.appSource, root.launcherDetect)
+    readonly property string appSourceStatus: LauncherSearch.usingLabel(root.appSource, root.effectiveSource, root.launcherDetect, !root.launcherUnhealthy)
     property var appResults: []
     property int appIndex: 0
     property bool appPanelFocused: false
     property string appResultsQuery: ""
-    property string pendingOmacastQuery: ""
+    property string pendingLauncherQuery: ""
     property var omacastFrecency: ({})
     readonly property bool appPanelVisible: root.opened && root.filterText.trim().length > 0 && root.appResults.length > 0
     // The panel's selection is live when it has focus, or when no window matches.
     readonly property bool appPanelActive: root.appPanelVisible && root.appPanelFocused
 
     onFilterTextChanged: root.refreshAppResults()
+    onAppSourceChanged: {
+        root.launcherUnhealthy = false;
+        root.launcherFailCount = 0;
+        if (root.opened)
+            launcherDetectTimer.restart();
+        root.refreshAppResults();
+    }
     onOpenedChanged: {
         if (!root.opened) {
             root.appPanelFocused = false;
             root.appResults = [];
-            omacastSearchTimer.stop();
+            launcherSearchTimer.stop();
+            launcherDetectTimer.stop();
         } else {
+            root.launcherUnhealthy = false;
+            root.launcherFailCount = 0;
+            // After the surface is up: detect calls back into this shell, so
+            // starting it in the same turn as open would stretch the open path.
+            launcherDetectTimer.restart();
             root.refreshFrameIndex();
             root.refreshIconIndex();
         }
@@ -2027,6 +2059,32 @@ Item {
         Quickshell.execDetached(["uwsm-app", "--", "gtk-launch", id + ".desktop"]);
     }
 
+    function startLauncherDetect() {
+        if (launcherDetectProc.running)
+            return;
+        launcherDetectProc.command = ["env", "OMARCHY_SHELL_IPC_TIMEOUT=0.6s", root.pluginDir + "/detect-launcher"];
+        launcherDetectProc.running = true;
+    }
+
+    Timer {
+        id: launcherDetectTimer
+        interval: 80
+        onTriggered: root.startLauncherDetect()
+    }
+
+    Process {
+        id: launcherDetectProc
+        stdout: StdioCollector {
+            id: launcherDetectOutput
+        }
+        onExited: {
+            var parsed = LauncherSearch.parseDetect(launcherDetectOutput.text);
+            root.launcherDetect = parsed || { complete: true, omacastPing: false, omacastEnabled: false, omarchycastSocket: false };
+            if (root.opened && root.filterText.trim())
+                root.refreshAppResults();
+        }
+    }
+
     function refreshAppResults() {
         var query = root.filterText.trim();
         if (!query) {
@@ -2034,7 +2092,7 @@ Item {
             root.appIndex = 0;
             root.appPanelFocused = false;
             root.appResultsQuery = "";
-            omacastSearchTimer.stop();
+            launcherSearchTimer.stop();
             return;
         }
         if (query !== root.appResultsQuery)
@@ -2044,98 +2102,85 @@ Item {
             root.appPanelFocused = true;
         root.appResultsQuery = query;
         root.appResults = root.libraryAppRows(query);
-        if (root.appSource === "omacast")
-            omacastSearchTimer.restart();
+        if (root.shouldQueryLauncher())
+            launcherSearchTimer.restart();
+        else
+            launcherSearchTimer.stop();
     }
 
-    // Waits for a pause in typing: omacast searches on the shell's thread.
+    function shouldQueryLauncher() {
+        if (root.launcherUnhealthy)
+            return false;
+        var source = LauncherSearch.pickSource(root.appSource, root.launcherDetect);
+        return source === "omacast" || source === "omarchycast";
+    }
+
+    // Waits for a pause in typing: launcher searches run on the shell's thread
+    // or over a socket, so we do not start one on every key.
     Timer {
-        id: omacastSearchTimer
+        id: launcherSearchTimer
         interval: 220
-        onTriggered: root.runOmacastSearch()
+        onTriggered: root.runLauncherSearch()
     }
 
-    function runOmacastSearch() {
+    function runLauncherSearch() {
         var query = root.filterText.trim();
-        if (!query || !root.opened)
+        if (!query || !root.opened || !root.shouldQueryLauncher())
             return;
-        if (omacastSearch.running) {
-            root.pendingOmacastQuery = query;
+        if (launcherSearch.running) {
+            root.pendingLauncherQuery = query;
             return;
         }
-        root.pendingOmacastQuery = "";
-        omacastSearch.query = query;
-        omacastSearch.command = ["omarchy-shell", "omacast", "call", "rootSearch.search", JSON.stringify({ query: query })];
-        omacastSearch.running = true;
+        root.pendingLauncherQuery = "";
+        var source = LauncherSearch.pickSource(root.appSource, root.launcherDetect);
+        launcherSearch.source = source;
+        launcherSearch.query = query;
+        if (source === "omarchycast")
+            launcherSearch.command = [root.pluginDir + "/query-omarchycast", "query", query];
+        else
+            launcherSearch.command = ["env", "OMARCHY_SHELL_IPC_TIMEOUT=0.6s", "omarchy-shell", "omacast", "call", "rootSearch.search", JSON.stringify({ query: query })];
+        launcherSearch.running = true;
     }
 
     Process {
-        id: omacastSearch
+        id: launcherSearch
         property string query: ""
+        property string source: ""
         stdout: StdioCollector {
-            id: omacastSearchOutput
-            onStreamFinished: root.applyOmacastResults(omacastSearch.query, omacastSearchOutput.text)
+            id: launcherSearchOutput
         }
-        onExited: {
-            if (root.pendingOmacastQuery)
-                Qt.callLater(root.runOmacastSearch);
+        onExited: function (code) {
+            var query = launcherSearch.query;
+            var stale = !root.opened || query !== root.filterText.trim();
+            if (!stale) {
+                var ok = code === 0 && root.applyLauncherResults(launcherSearch.source, query, launcherSearchOutput.text);
+                if (ok)
+                    root.launcherFailCount = 0;
+                else
+                    root.recordLauncherFailure();
+            }
+            if (root.pendingLauncherQuery && root.shouldQueryLauncher())
+                Qt.callLater(root.runLauncherSearch);
         }
     }
 
-    function applyOmacastResults(query, text) {
+    function recordLauncherFailure() {
+        root.launcherFailCount += 1;
+        if (root.launcherFailCount >= LauncherSearch.FAIL_LIMIT)
+            root.launcherUnhealthy = true;
+    }
+
+    function applyLauncherResults(source, query, text) {
         if (!root.opened || query !== root.filterText.trim())
-            return;
-        var reply;
-        try {
-            reply = JSON.parse(String(text || "").slice(0, 2000000));
-        } catch (error) {
-            return;
-        }
-        if (!reply || reply.ok !== true || !Array.isArray(reply.data))
-            return;
-        var rows = [];
-        for (var s = 0; s < reply.data.length && s < 20; s++) {
-            var section = reply.data[s];
-            if (!section || !Array.isArray(section.rows) || section.id === "fallback-commands")
-                continue;
-            for (var r = 0; r < section.rows.length && r < 60; r++) {
-                var row = section.rows[r];
-                if (!row || row.disabled === true)
-                    continue;
-                var kind = String(row.kind || "");
-                if (kind !== "app" && kind !== "omarchy-action")
-                    continue;
-                var id = root.plainLine(row.id, 200);
-                if (!/^(app|omarchy):[A-Za-z0-9._@+-]+$/.test(id))
-                    continue;
-                var appId = kind === "app" ? root.plainLine(row.appId || row.bundleId || id.slice(4), 200) : "";
-                rows.push({
-                    source: "omacast",
-                    kind: kind,
-                    id: id,
-                    desktopId: appId,
-                    title: root.plainLine(row.title),
-                    subtitle: root.plainLine(row.subtitle),
-                    typeLabel: root.plainLine(row.typeLabel || (kind === "app" ? "Application" : "Command"), 40),
-                    // omacast's own icon: a desktop-entry icon for apps, the
-                    // Omarchy menu's Nerd Font (or omarchy font) glyph for commands.
-                    glyph: root.plainLine(row.glyph, 8),
-                    glyphFont: String(row.glyphFont || "") === "omarchy" ? "omarchy" : "",
-                    iconName: root.plainLine(row.iconName, 200)
-                });
-                if (rows.length >= 40)
-                    break;
-            }
-            if (rows.length >= 40)
-                break;
-        }
-        // Apps first, in omacast's order, then its commands, so Enter with no
-        // matching window opens an app rather than running a command.
-        var apps = rows.filter(function (row) { return row.kind === "app"; }).slice(0, 5);
-        var commands = rows.filter(function (row) { return row.kind !== "app"; });
-        rows = apps.concat(commands).slice(0, 8);
+            return false;
+        var parsed = source === "omarchycast"
+            ? LauncherSearch.parseOmarchycast(text, root.plainLine)
+            : LauncherSearch.parseOmacast(text, root.plainLine);
+        if (!parsed || !parsed.ok)
+            return false;
+        var rows = parsed.rows || [];
         if (!rows.length)
-            return;
+            return true;
         // Keep a row the user moved to; otherwise start at the top.
         var selectedId = root.appPanelFocused && root.appResults[root.appIndex] ? root.appResults[root.appIndex].id : "";
         root.appResults = rows;
@@ -2144,6 +2189,7 @@ Item {
             if (rows[i].id === selectedId)
                 keep = i;
         root.appIndex = keep;
+        return true;
     }
 
     // Opens an app or runs a command from the panel. omacast's own action
@@ -2154,18 +2200,32 @@ Item {
             return false;
         var query = root.filterText.trim();
         root.dismiss();
-        // A row omacast has not answered yet still goes through omacast,
-        // which knows the same app ids, unless omacast is switched off.
-        if (row.kind === "app" && (newWindow || root.appSource !== "omacast")) {
+        var source = row.source || root.effectiveSource;
+        if (row.kind === "app" && newWindow) {
             root.launchDesktopEntry(row.desktopId);
             return true;
         }
-        Quickshell.execDetached(["omarchy-shell", "-q", "omacast", "call", "rootSearch.performAction",
-            JSON.stringify({ id: row.id, action: "open", query: query })]);
+        if (source === "omarchycast") {
+            Quickshell.execDetached([root.pluginDir + "/query-omarchycast", "activate", String(row.id)]);
+            return true;
+        }
+        // A desktop-entry row omacast has not answered yet still goes through
+        // omacast, which knows the same app ids, unless omacast is not in use.
+        if (row.kind === "app" && source !== "omacast" && root.effectiveSource !== "omacast") {
+            root.launchDesktopEntry(row.desktopId);
+            return true;
+        }
+        if (source === "omacast" || root.effectiveSource === "omacast") {
+            Quickshell.execDetached(["omarchy-shell", "-q", "omacast", "call", "rootSearch.performAction",
+                JSON.stringify({ id: row.id, action: "open", query: query })]);
+            return true;
+        }
+        if (row.kind === "app")
+            root.launchDesktopEntry(row.desktopId);
         return true;
     }
 
-    function moveAppSelection(step) {
+        function moveAppSelection(step) {
         if (!root.appResults.length)
             return;
         root.appIndex = Math.max(0, Math.min(root.appResults.length - 1, root.appIndex + step));
@@ -2396,7 +2456,7 @@ Item {
                 index: root.appIndex, rows: root.appResults.map(function (r) { return { id: r.id, title: r.title, source: r.source }; }) });
         }
         function version(): string {
-            return "0.2.1";
+            return "0.2.5";
         }
         function launchApp(): string {
             return root.launchAppResult(root.appResults[root.appIndex], false) ? "ok" : "no app selected";
@@ -2446,6 +2506,7 @@ Item {
         function workspaceLabelStyle(style: string): string { return root.setSettingFromIpc("workspaceLabelStyle", style); }
         function workspaceStrip(mode: string): string { return root.setSettingFromIpc("workspaceStrip", mode); }
         function workspaceDrag(mode: string): string { return root.setSettingFromIpc("workspaceDrag", mode); }
+        function appSource(mode: string): string { return root.setSettingFromIpc("appSource", mode); }
         // What the overview is doing now, as JSON, for scripts and live checks.
         // The filter, windows, and selection describe the open overview only.
         function state(): string {
@@ -2464,7 +2525,12 @@ Item {
                 windows: open ? root.filteredToplevels.length : 0,
                 selection: top ? root.windowLabel(top) : null,
                 selectionAddress: top ? WindowModel.addressFor(top) : null,
-                preview: root.previewToplevel !== null
+                preview: root.previewToplevel !== null,
+                appSource: root.appSource,
+                effectiveSource: root.effectiveSource,
+                using: root.appSourceStatus,
+                launcherReady: root.launcherReady,
+                launcherUnhealthy: root.launcherUnhealthy
             });
         }
         function get(name: string): string {
@@ -2494,6 +2560,23 @@ Item {
                 return "closed";
             root.setFilter(text);
             return String(root.filteredToplevels.length);
+        }
+        // Type characters as the keyboard would. Plain digits always append
+        // to the search; they never jump to a workspace (that is Alt+1–0).
+        function typeKeys(text: string): string {
+            if (!root.opened)
+                return "closed";
+            var value = String(text || "");
+            for (var i = 0; i < value.length; i++) {
+                var code = value.charCodeAt(i);
+                var slot = root.workspaceSlotForEvent(code, 0, 0);
+                if (slot > 0) {
+                    root.switchToSlot(slot);
+                    return "workspace " + slot;
+                }
+                root.setFilter(root.filterText + value.charAt(i));
+            }
+            return root.filterText;
         }
         function preview(): string {
             if (!root.opened)
@@ -2941,7 +3024,7 @@ Item {
                     if (root.settingsOpen
                             && !root.footerHideConfirmationOpen
                             && event.key >= Qt.Key_1
-                            && event.key <= Qt.Key_6) {
+                            && event.key <= Qt.Key_7) {
                         root.settingsCategoryIndex = event.key - Qt.Key_1;
                         Qt.callLater(overviewWindow.focusSettingsCategory);
                         event.accepted = true;
@@ -3334,7 +3417,7 @@ Item {
 
                         Text {
                             text: "← ↑ ↓ → navigate   Space preview   " + (root.appPanelVisible ? "Tab apps   " : "Tab scope   ")
-                                + (root.workspaceStrip ? "1–0 workspace   " : "")
+                                + (root.workspaceStrip ? "Alt+1–0 workspace   " : "")
                                 + "Shift+Q close   Enter open   Esc close"
                             textFormat: Text.PlainText
                             color: Commons.Color.menu.text

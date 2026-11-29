@@ -11,7 +11,7 @@ Item {
 
     required property var controller
     required property var hostWindow
-    readonly property var categories: ["Appearance", "Windows", "Window labels", "Workspaces", "Hot corners", "Motion"]
+    readonly property var categories: ["Appearance", "Windows", "Window labels", "Workspaces", "Hot corners", "Motion", "Search"]
     readonly property int navigationColumns: settingsDialog.narrow ? (settingsDialog.width < Style.space(540) ? 2 : 3) : 1
     readonly property int navigationRows: Math.ceil(categories.length / navigationColumns)
     readonly property var slideDirectionOptions: [
@@ -996,7 +996,8 @@ Item {
             [windowFooterChoices, workspaceLabelStyleChoices],
             [initialWorkspaceScopeChoices, displayModeChoicesControl, workspaceStripToggle, workspaceDragToggle],
             [hotCornerToggle, hotCornerTopLeftAction, hotCornerTopLeftCommand, hotCornerTopRightAction, hotCornerTopRightCommand, hotCornerBottomLeftAction, hotCornerBottomLeftCommand, hotCornerBottomRightAction, hotCornerBottomRightCommand, hotCornerAllDisplaysToggle, hotCornerIgnoreFullscreenToggle, hotCornerDelaySlider],
-            [motionAnimateButton, animationStyleChoices, animationSameSpeedToggle, slideDirectionChoices, slideDirectionInChoices, slideDirectionOutChoices, animationSpeedSlider, animationInSlider, animationOutSlider]
+            [motionAnimateButton, animationStyleChoices, animationSameSpeedToggle, slideDirectionChoices, slideDirectionInChoices, slideDirectionOutChoices, animationSpeedSlider, animationInSlider, animationOutSlider],
+            [appSourceChoices]
         ];
         return settingsView.availableFocusItems([categoryButton].concat(controls[settingsView.controller.settingsCategoryIndex] || []));
     }
@@ -1396,7 +1397,7 @@ Item {
 
                         SettingRow {
                             label: "Workspace strip"
-                            description: "Show this display's workspaces above the windows. Click one, or press 1–9 and 0 before typing a filter, to switch to it. + adds an empty workspace to the strip."
+                            description: "Show this display's workspaces above the windows. Click one, or press Alt+1–9 and Alt+0, to switch to it. Plain digits always type into the search. + adds an empty workspace to the strip."
 
                             Item { Layout.fillWidth: true }
 
@@ -1760,6 +1761,29 @@ Item {
                             }
                         }
                     }
+
+                    SettingsPage {
+                        categoryIndex: 6
+                        title: "Apps and commands as you type"
+
+                        SettingRow {
+                            label: "Using: " + settingsView.controller.appSourceStatus
+                            description: "Auto picks omacast if it is installed, or omarchycast if its daemon is already running. Desktop entries are always shown first, then replaced when a launcher answers."
+                        }
+
+                        SettingRow {
+                            label: "Search source"
+                            description: "Choose Auto, a specific launcher, or desktop entries only. A missing or slow launcher never blocks the overview."
+
+                            SettingChoices {
+                                id: appSourceChoices
+                                Layout.fillWidth: true
+                                value: settingsView.controller.appSource
+                                options: SettingsSchema.options("appSource")
+                                onChosen: function (value) { settingsView.controller.setSetting("appSource", value); }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1788,7 +1812,7 @@ Item {
 
                     Text {
                         visible: !settingsDialog.narrow
-                        text: "1–6 category   Tab controls"
+                        text: "1–7 category   Tab controls"
                         textFormat: Text.PlainText
                         color: Commons.Color.menu.text
                         opacity: 0.45

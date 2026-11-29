@@ -74,6 +74,18 @@ var specs = {
     hotCornerTopRight: { fallback: "off", options: cornerActionOptions() },
     hotCornerBottomLeft: { fallback: "off", options: cornerActionOptions() },
     hotCornerBottomRight: { fallback: "off", options: cornerActionOptions() },
+    // Which launcher fills the app panel. "auto" picks an installed launcher
+    // (omacast, then a running omarchycast daemon) and falls back to desktop
+    // entries; the other values force one source.
+    appSource: {
+        fallback: "auto",
+        options: [
+            { label: "Auto", value: "auto" },
+            { label: "omacast", value: "omacast" },
+            { label: "omarchycast", value: "omarchycast" },
+            { label: "Desktop entries", value: "omarchy" }
+        ]
+    },
     initialWorkspaceScope: {
         fallback: "all",
         options: [

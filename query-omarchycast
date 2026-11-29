@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Talk to a running omarchycastd over its unix socket. Never starts the daemon.
+
+Usage:
+  query-omarchycast query <text>
+  query-omarchycast activate <id> [action]
+
+Prints one JSON line and exits 0 on a successful reply, or 1 if the socket
+is missing, the daemon does not answer in time, or the reply is an error.
+"""
+import json
+import os
+import socket
+import sys
+
+SOCKET_NAME = "omarchycast.sock"
+TIMEOUT = 0.55
+
+
+def fail(message, code=1):
+    sys.stderr.write(message + "\n")
+    return code
+
+
+def connect():
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), SOCKET_NAME)
+    if not os.path.exists(path):
+        raise FileNotFoundError(path)
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(TIMEOUT)
+    sock.connect(path)
+    return sock
+
+
+def transact(request):
+    payload = json.dumps(request, separators=(",", ":")) + "\n"
+    sock = connect()
+    try:
+        sock.sendall(payload.encode("utf-8"))
+        chunks = []
+        while True:
+            data = sock.recv(65536)
+            if not data:
+                break
+            chunks.append(data)
+            if b"\n" in data:
+                break
+        raw = b"".join(chunks).split(b"\n", 1)[0].decode("utf-8", "replace")
+    finally:
+        sock.close()
+    if not raw:
+        raise TimeoutError("empty reply")
+    return json.loads(raw)
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] not in ("query", "activate"):
+        return fail("Usage: query-omarchycast query <text> | activate <id> [action]", 2)
+    try:
+        if argv[1] == "query":
+            reply = transact({"rid": 1, "op": "query", "text": argv[2]})
+        else:
+            request = {"rid": 1, "op": "activate", "id": argv[2]}
+            if len(argv) > 3 and argv[3]:
+                request["action"] = argv[3]
+            reply = transact(request)
+    except FileNotFoundError:
+        return fail("omarchycast socket not found")
+    except (OSError, TimeoutError, json.JSONDecodeError) as error:
+        return fail(str(error))
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        message = ""
+        if isinstance(reply, dict):
+            message = str(reply.get("error") or "omarchycast error")
+        return fail(message or "omarchycast error")
+    json.dump(reply, sys.stdout, separators=(",", ":"))
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
