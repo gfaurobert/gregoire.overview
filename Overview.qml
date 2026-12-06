@@ -215,6 +215,10 @@ Item {
     // Window to focus, or workspace to show ({ id, screen }), once the overlay
     // releases the keyboard.
     property var pendingActivation: null
+    // Address kept until focus sticks after the overlay unmounts, so a
+    // late Hyprland restore or pointer-enter cannot leave the previous window focused.
+    property string pendingFocusAddress: ""
+    property int pendingFocusAttempts: 0
     property var pendingWorkspace: null
     // The window whose card is being dragged toward the workspace strip.
     property var draggedToplevel: null
@@ -363,6 +367,8 @@ Item {
         // Reopening before the overlay is gone cancels the activation.
         root.pendingActivation = null;
         root.pendingWorkspace = null;
+        root.pendingFocusAddress = "";
+        root.pendingFocusAttempts = 0;
         root.draggedToplevel = null;
         root.addedWorkspaces = [];
         compositorBorders.refresh();
@@ -635,7 +641,7 @@ Item {
     }
 
     function finishDismiss() {
-        if (root.pendingActivation || root.pendingWorkspace)
+        if (root.pendingActivation || root.pendingWorkspace || root.pendingFocusAddress)
             root.schedulePendingActivation();
         if (root.desktopAfterDismiss) {
             root.desktopAfterDismiss = false;
@@ -1112,7 +1118,34 @@ Item {
             return;
         root.pendingWorkspace = null;
         root.pendingActivation = top;
+        root.pendingFocusAddress = WindowModel.addressFor(top);
+        root.pendingFocusAttempts = 0;
         root.dismiss();
+    }
+
+    // Normalize a Hyprland address from IPC or a toplevel, as "0x...".
+    function focusAddressOf(value) {
+        if (value && typeof value === "object")
+            return WindowModel.addressFor(value);
+        var text = String(value || "").replace(/^address:/i, "");
+        if (text.indexOf("0x") === 0 || text.indexOf("0X") === 0)
+            text = text.slice(2);
+        return /^[0-9a-fA-F]+$/.test(text) ? "0x" + text : "";
+    }
+
+    function toplevelForAddress(address) {
+        var addr = root.focusAddressOf(address);
+        if (!addr)
+            return null;
+        var lists = [root.sessionToplevels, root.allToplevels];
+        for (var listIndex = 0; listIndex < lists.length; listIndex++) {
+            var list = lists[listIndex] || [];
+            for (var index = 0; index < list.length; index++) {
+                if (WindowModel.addressFor(list[index]) === addr)
+                    return list[index];
+            }
+        }
+        return null;
     }
 
     // A connector name that is safe to put in a Lua string.
@@ -1152,6 +1185,8 @@ Item {
         if (!(id >= 1))
             return;
         root.pendingActivation = null;
+        root.pendingFocusAddress = "";
+        root.pendingFocusAttempts = 0;
         root.pendingWorkspace = { id: id, screen: String(screenName || "") };
         root.dismiss();
     }
@@ -1213,13 +1248,16 @@ Item {
     }
 
     // When the exclusive-keyboard layer lets go, Hyprland first returns
-    // focus to the window that had it before the overview opened. Any
-    // focus request made in that same turn is overwritten, so we wait
-    // one frame after the overlay has dropped the keyboard.
+    // focus to the window that had it before the overview opened. The
+    // overlay can still be fading out (fade is 400 ms by default), and
+    // unmounting it restores that window again — or pointer-enters the
+    // window under the cursor, often a Super+Alt+F maximized one filling
+    // the viewport. Focus is dispatched only after the surfaces are gone,
+    // then retried briefly if it does not stick.
     function schedulePendingActivation() {
-        if (!(root.pendingActivation || root.pendingWorkspace))
+        if (!(root.pendingActivation || root.pendingWorkspace || root.pendingFocusAddress))
             return;
-        if (root.opened || root.openingPending)
+        if (root.opened || root.openingPending || root.surfaceMounted)
             return;
         pendingActivationTimer.restart();
     }
@@ -1228,52 +1266,50 @@ Item {
         id: pendingActivationTimer
         interval: 32
         onTriggered: {
-            if (root.opened || root.openingPending)
+            if (root.opened || root.openingPending || root.surfaceMounted)
                 return;
-            if (!(root.pendingActivation || root.pendingWorkspace))
+            if (!(root.pendingActivation || root.pendingWorkspace || root.pendingFocusAddress))
                 return;
             root.dispatchPendingActivation();
         }
     }
 
-    // Runs once a surface has lost the keyboard, or once the surfaces are gone
-    // if none held it. When an exclusive-keyboard layer lets go, Hyprland
-    // returns focus to the previous window, overriding any earlier request.
-    function dispatchPendingActivation() {
-        var workspace = root.pendingWorkspace;
-        root.pendingWorkspace = null;
-        if (workspace) {
-            root.pendingActivation = null;
-            var monitor = root.luaMonitorName(workspace.screen);
-            var show = "hl.dispatch(hl.dsp.focus({ workspace = '" + workspace.id + "' }))";
-            // A workspace that does not exist yet opens on the focused display.
-            if (monitor)
-                show = "local m = hl.get_monitor('" + monitor + "'); if m and not m.focused then "
-                    + "hl.dispatch(hl.dsp.focus({ monitor = '" + monitor + "' })) end; " + show;
-            Hyprland.dispatch("(function() " + show + " end)");
-            return;
+    // If Hyprland restores the previous window (or a fullscreen neighbour)
+    // after the first dispatch, try again a few times, then give up.
+    Timer {
+        id: pendingFocusRetryTimer
+        interval: 100
+        onTriggered: {
+            if (root.opened || root.openingPending || root.surfaceMounted) {
+                root.pendingFocusAddress = "";
+                root.pendingFocusAttempts = 0;
+                return;
+            }
+            var address = root.pendingFocusAddress;
+            if (!address) {
+                root.pendingFocusAttempts = 0;
+                return;
+            }
+            if (WindowModel.addressFor(Hyprland.activeToplevel) === address) {
+                root.pendingFocusAddress = "";
+                root.pendingFocusAttempts = 0;
+                return;
+            }
+            root.schedulePendingActivation();
         }
-        var top = root.pendingActivation;
-        var address = WindowModel.addressFor(top);
-        root.pendingActivation = null;
-        if (!address)
-            return;
+    }
+
+    // Lua that focuses, raises, and if needed uncovers the target.
+    // Choice when another window on the same workspace is maximized or
+    // fullscreen: leave that state alone if the target already has focus
+    // (layout-aware Super+Alt+F can stay full-width while the tape moves).
+    // If focus did not stick, unset those neighbours so the chosen window
+    // can be shown, then focus it again. If the target itself is
+    // maximized/fullscreen and a floating window covers it, unset and set
+    // its state so it returns to the top, as before.
+    function focusAddressScript(address, top) {
         var target = "window = 'address:" + address + "'";
-        // Focus alone does not raise a floating window in Hyprland, so on a
-        // floating workspace the chosen window would stay behind the ones
-        // covering it. Raise it as well, as Omarchy's Alt+Tab and the dock do.
         var raise = "hl.dispatch(hl.dsp.window.alter_zorder({ mode = 'top', " + target + " }))";
-        // Hyprland keeps a hidden stacking state on a workspace with a
-        // maximized or fullscreen window W:
-        //   W on top      the usual state once W is maximized or fullscreen
-        //   W covered     a floating window was focused meanwhile and is now
-        //                 drawn above W; raising W does not undo this
-        //   W on top      again whenever W's state is set afresh
-        // Picking another window should leave W covered, so that window shows.
-        // Picking W must put W back on top, so its state is unset and set
-        // again, in one call so it keeps its size. That runs only when a
-        // floating, non-fullscreen window shares W's workspace, the only kind
-        // that can cover it, so a lone or tiled-only W is never resized.
         raise += "; local w = hl.get_window('address:" + address + "')"
             + "; if w and (w.fullscreen == 1 or w.fullscreen == 2) and w.workspace then"
             + " local covered = false"
@@ -1286,21 +1322,70 @@ Item {
             + "; hl.dispatch(hl.dsp.window.fullscreen({ mode = mode, action = 'set', window = w }))"
             + " end end";
         var focus = "hl.dispatch(hl.dsp.focus({ " + target + " })); " + raise;
-        // A window minimized to the dock comes back to the workspace in front
-        // of the user, on top and without animating in, as the dock restores it.
         var monitor = Hyprland.focusedMonitor;
         var workspaceId = monitor && monitor.activeWorkspace ? Number(monitor.activeWorkspace.id) : -1;
-        if (WindowModel.isMinimized(top) && workspaceId >= 1) {
+        if (top && WindowModel.isMinimized(top) && workspaceId >= 1) {
             focus = "hl.dispatch(hl.dsp.window.set_prop({ prop = 'no_anim', value = '1', " + target + " })); "
                 + "hl.dispatch(hl.dsp.window.move({ workspace = '" + workspaceId + "', follow = false, " + target + " })); "
                 + focus;
             restoredAnimationTimer.targets.push(target);
             restoredAnimationTimer.restart();
         }
-        Hyprland.dispatch(root.moveCursorToWindow
-            ? "(function() " + focus + " end)"
-            : "(function() local p = hl.get_cursor_pos(); " + focus
-                + "; hl.dispatch(hl.dsp.cursor.move({ x = p.x, y = p.y })) end)");
+        var ensure = "local w = hl.get_window('address:" + address + "'); local a = hl.get_active_window(); "
+            + "if w and (not a or a.address ~= w.address) then "
+            + "if w.workspace then for _, other in ipairs(hl.get_workspace_windows(tostring(w.workspace.id))) do "
+            + "if other.address ~= w.address and (other.fullscreen or 0) > 0 then "
+            + "local mode = other.fullscreen == 1 and 'maximized' or 'fullscreen'; "
+            + "hl.dispatch(hl.dsp.window.fullscreen({ mode = mode, action = 'unset', window = other })) "
+            + "end end end; "
+            + "hl.dispatch(hl.dsp.focus({ " + target + " })); "
+            + "hl.dispatch(hl.dsp.window.alter_zorder({ mode = 'top', " + target + " })) end";
+        if (root.moveCursorToWindow)
+            return "(function() " + focus + "; " + ensure + " end)";
+        return "(function() local p = hl.get_cursor_pos(); " + focus
+            + "; hl.dispatch(hl.dsp.cursor.move({ x = p.x, y = p.y })); " + ensure + " end)";
+    }
+
+    // Runs once the overlay surfaces are gone. Keyboard loss alone is too
+    // early: Hyprland also restores the previous window when the layer
+    // unmaps, and a maximized neighbour can take the pointer.
+    function dispatchPendingActivation() {
+        if (root.opened || root.openingPending || root.surfaceMounted)
+            return;
+        var workspace = root.pendingWorkspace;
+        if (workspace) {
+            root.pendingWorkspace = null;
+            root.pendingActivation = null;
+            root.pendingFocusAddress = "";
+            root.pendingFocusAttempts = 0;
+            pendingFocusRetryTimer.stop();
+            var monitor = root.luaMonitorName(workspace.screen);
+            var show = "hl.dispatch(hl.dsp.focus({ workspace = '" + workspace.id + "' }))";
+            // A workspace that does not exist yet opens on the focused display.
+            if (monitor)
+                show = "local m = hl.get_monitor('" + monitor + "'); if m and not m.focused then "
+                    + "hl.dispatch(hl.dsp.focus({ monitor = '" + monitor + "' })) end; " + show;
+            Hyprland.dispatch("(function() " + show + " end)");
+            return;
+        }
+        var top = root.pendingActivation;
+        var address = WindowModel.addressFor(top) || root.pendingFocusAddress;
+        root.pendingActivation = null;
+        if (!address) {
+            root.pendingFocusAddress = "";
+            root.pendingFocusAttempts = 0;
+            return;
+        }
+        if (root.pendingFocusAttempts >= 4) {
+            root.pendingFocusAddress = "";
+            root.pendingFocusAttempts = 0;
+            pendingFocusRetryTimer.stop();
+            return;
+        }
+        root.pendingFocusAddress = address;
+        root.pendingFocusAttempts += 1;
+        Hyprland.dispatch(root.focusAddressScript(address, top));
+        pendingFocusRetryTimer.restart();
     }
 
     // Keep every restore target when rapid activations restart the delay.
@@ -1850,7 +1935,7 @@ Item {
             // back from the hovered card.
             if (root.opened)
                 return;
-            if (root.pendingActivation || root.pendingWorkspace)
+            if (root.pendingActivation || root.pendingWorkspace || root.pendingFocusAddress)
                 root.schedulePendingActivation();
         }
         function onRawEvent(event) {
@@ -2592,6 +2677,25 @@ Item {
             root.activate(root.selection);
             return "ok";
         }
+        // Test hook: activate a window by Hyprland address (0x... or bare hex).
+        function activateAddress(address: string): string {
+            if (!root.opened)
+                return "closed";
+            var addr = root.focusAddressOf(address);
+            if (!addr)
+                return "no address";
+            var top = root.toplevelForAddress(addr);
+            if (top) {
+                root.activate(top);
+                return "ok";
+            }
+            root.pendingWorkspace = null;
+            root.pendingActivation = null;
+            root.pendingFocusAddress = addr;
+            root.pendingFocusAttempts = 0;
+            root.dismiss();
+            return "ok";
+        }
         function settings(mode: string): string {
             if (mode === "open")
                 root.openSettings();
@@ -2804,13 +2908,12 @@ Item {
             opacity: root.effectiveBackgroundDim / 100
         }
 
-        // Losing the keyboard means Hyprland has already handed focus back,
-        // so the chosen window's focus can be dispatched without waiting for
-        // the closing animation.
+        // Keyboard loss is only a hint: schedulePendingActivation waits
+        // until the surfaces have unmounted before dispatching focus.
         Item {
             Window.onActiveChanged: {
                 if (surface.modelData === root.effectiveOverviewScreen
-                        && !Window.active && (root.pendingActivation || root.pendingWorkspace))
+                        && !Window.active && (root.pendingActivation || root.pendingWorkspace || root.pendingFocusAddress))
                     root.schedulePendingActivation();
             }
         }
