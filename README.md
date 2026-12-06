@@ -136,6 +136,14 @@ omarchy plugin remove gregoire.overview --yes
 
 If you added the Super-tap handler or another bind, delete that from `~/.config/hypr/bindings.lua` and run `hyprctl reload`. Temporary preview frames disappear at logout.
 
+## Changelog
+
+### 0.2.5
+
+- Digits 1–0 always type into the search, even when the field is empty. Alt+1–0 jumps to that workspace and closes the overview.
+- Clicking a window focuses it only after the overview has finished closing, so a Super+Alt+F maximized neighbour cannot steal focus back to the previous window.
+- Search uses an installed launcher when one is available (omacast, or omarchycast if its daemon is already running), and falls back to desktop entries. No launcher is required.
+
 ## License
 
 MIT. This plugin keeps Exposé's copyright and permission notice:
